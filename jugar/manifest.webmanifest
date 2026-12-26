@@ -1,0 +1,16 @@
+{
+  "name": "Laser Tag AR",
+  "short_name": "Laser Tag",
+  "description": "Laser tag con la cámara: apunta a personas, dispara y suma puntos.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "portrait",
+  "background_color": "#05070d",
+  "theme_color": "#05070d",
+  "lang": "es",
+  "icons": [
+    { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

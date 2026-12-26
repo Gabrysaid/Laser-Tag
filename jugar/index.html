@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Laser Tag AR</title>
+<meta name="theme-color" content="#05070d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Laser Tag AR">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;user-select:none}
+html,body{height:100%;background:#05070d;color:#fff;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+video{display:none}
+.hud{position:fixed;left:0;right:0;top:0;display:flex;justify-content:space-between;padding:max(12px,env(safe-area-inset-top)) 16px 8px;font-weight:800;font-size:20px;text-shadow:0 2px 6px #000;pointer-events:none}
+.hud small{display:block;font-size:11px;font-weight:600;opacity:.7}
+#combo{color:#ffd23f}
+#fire{position:fixed;right:22px;bottom:calc(28px + env(safe-area-inset-bottom));width:110px;height:110px;border-radius:50%;border:4px solid #fff;background:radial-gradient(#ff3b3b,#a40000);color:#fff;font-weight:900;font-size:20px;box-shadow:0 0 30px #ff3b3b88}
+#fire:active{transform:scale(.93)}
+#reload{position:fixed;left:22px;bottom:calc(40px + env(safe-area-inset-bottom));padding:16px 20px;border-radius:14px;border:2px solid #fff6;background:#0009;color:#fff;font-weight:700;font-size:16px}
+#ammo{position:fixed;left:22px;bottom:calc(110px + env(safe-area-inset-bottom));font-weight:800;font-size:18px;text-shadow:0 2px 6px #000;pointer-events:none}
+.screen{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;text-align:center;background:#05070df2;z-index:5}
+.screen h1{font-size:40px;line-height:1.05;color:#39ff88}
+.screen p{max-width:420px;opacity:.85;line-height:1.5}
+.screen button{padding:16px 34px;border-radius:14px;border:0;background:#39ff88;color:#04210f;font-weight:900;font-size:20px}
+.screen select{padding:10px;border-radius:10px;font-size:16px}
+.big{font-size:56px;font-weight:900;color:#ffd23f}
+.hidden{display:none!important}
+#status{font-size:14px;opacity:.8;min-height:20px}
+</style>
+</head>
+<body>
+<div id="stage"><video id="vid" playsinline muted></video><canvas id="cv"></canvas></div>
+
+<div class="hud hidden" id="hud">
+  <div><small>PUNTOS</small><span id="score">0</span></div>
+  <div style="text-align:center"><small>COMBO</small><span id="combo">x1</span></div>
+  <div style="text-align:right"><small>TIEMPO</small><span id="time">60</span></div>
+</div>
+<div id="ammo" class="hidden"></div>
+<button id="reload" class="hidden">RECARGAR</button>
+<button id="fire" class="hidden">FUEGO</button>
+
+<div class="screen" id="start">
+  <h1>Laser Tag AR</h1>
+  <p>Apunta la mira a una persona y dispara. Cuerpo = 10 pts · Cabeza = 25 pts. Aciertos seguidos suben el combo.</p>
+  <label>Duración:
+    <select id="dur"><option value="60">1 min</option><option value="120">2 min</option><option value="180">3 min</option></select>
+  </label>
+  <label>Rendimiento:
+    <select id="perf"><option value="lite">Rápido (celular básico)</option><option value="full">Preciso (celular potente)</option></select>
+  </label>
+  <button id="go">JUGAR</button>
+  <button id="installBtn" style="display:none;background:#fff;color:#05070d">📲 Instalar como app</button>
+  <p id="iosHint" style="display:none;font-size:14px">iPhone: toca <b>Compartir</b> → <b>Agregar a pantalla de inicio</b>.</p>
+  <p style="font-size:12px;opacity:.6">Versión 1.0 · Hecho por Gabriel Vera</p>
+  <div id="status"></div>
+</div>
+
+<div class="screen hidden" id="end">
+  <h1>¡Fin de la ronda!</h1>
+  <div class="big" id="final">0</div>
+  <p id="stats"></p>
+  <button id="again">OTRA VEZ</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const vid=$('vid'),cv=$('cv'),ctx=cv.getContext('2d');
+const MAX_AMMO=12;
+let model=null,people=[],busy=false,playing=false;
+let score=0,shots=0,hits=0,heads=0,combo=1,ammo=MAX_AMMO,reloading=false,endAt=0;
+let fx=[],flash=0,best=0;
+try{best=+localStorage.getItem('ltar_best')||0}catch(e){}
+
+// ---------- audio ----------
+let ac=null;
+function beep(f,d,type='square',v=.15){
+  try{ac=ac||new (window.AudioContext||window.webkitAudioContext)();
+  const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;
+  o.frequency.exponentialRampToValueAtTime(Math.max(40,f/3),ac.currentTime+d);
+  g.gain.setValueAtTime(v,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);
+  o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}
+}
+const vib=p=>{try{navigator.vibrate&&navigator.vibrate(p)}catch(e){}};
+
+// ---------- camera + model ----------
+async function setup(){
+  $('status').textContent='Abriendo cámara…';
+  const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment',width:{ideal:640},height:{ideal:480}},audio:false});
+  vid.srcObject=stream;await vid.play();
+  if(!model){
+    $('status').textContent='Cargando detector de personas (solo la primera vez tarda)…';
+    model=await cocoSsd.load({base:$('perf').value==='full'?'mobilenet_v2':'lite_mobilenet_v2'});
+  }
+}
+
+// mapping video -> screen (object-fit: cover)
+function tf(){
+  const W=cv.width,H=cv.height,vw=vid.videoWidth||640,vh=vid.videoHeight||480;
+  const s=Math.max(W/vw,H/vh);return{s,ox:(W-vw*s)/2,oy:(H-vh*s)/2,vw,vh};
+}
+function resize(){const d=Math.min(window.devicePixelRatio||1,2);cv.width=innerWidth*d;cv.height=innerHeight*d}
+addEventListener('resize',resize);resize();
+
+async function detect(){
+  if(busy||!model||vid.readyState<2)return;busy=true;
+  try{
+    const r=await model.detect(vid,6,.45);
+    people=r.filter(p=>p.class==='person').map(p=>p.bbox);
+  }catch(e){}
+  busy=false;
+}
+
+function targetUnderCrosshair(){
+  const t=tf(),cx=cv.width/2,cy=cv.height/2;
+  // crosshair in video coords
+  const x=(cx-t.ox)/t.s,y=(cy-t.oy)/t.s;
+  let hit=null;
+  for(const [bx,by,bw,bh] of people){
+    if(x>=bx&&x<=bx+bw&&y>=by&&y<=by+bh){
+      const head=y<=by+bh*.2&&x>=bx+bw*.25&&x<=bx+bw*.75;
+      if(!hit||head)hit={head};
+    }
+  }
+  return hit;
+}
+
+// ---------- loop ----------
+function draw(){
+  requestAnimationFrame(draw);
+  const W=cv.width,H=cv.height,t=tf(),d=Math.min(devicePixelRatio||1,2);
+  if(vid.readyState>=2)ctx.drawImage(vid,t.ox,t.oy,t.vw*t.s,t.vh*t.s);else{ctx.fillStyle='#05070d';ctx.fillRect(0,0,W,H)}
+  if(!playing)return;
+  detect();
+  // boxes
+  ctx.lineWidth=3*d;
+  for(const [bx,by,bw,bh] of people){
+    const x=t.ox+bx*t.s,y=t.oy+by*t.s,w=bw*t.s,h=bh*t.s;
+    ctx.strokeStyle='#39ff88cc';ctx.strokeRect(x,y,w,h);
+    ctx.strokeStyle='#ffd23fcc';ctx.strokeRect(x+w*.25,y,w*.5,h*.2);
+  }
+  // crosshair
+  const on=targetUnderCrosshair(),cx=W/2,cy=H/2,r=22*d;
+  ctx.strokeStyle=on?(on.head?'#ffd23f':'#ff3b3b'):'#fff';ctx.lineWidth=3*d;
+  ctx.beginPath();ctx.arc(cx,cy,r,0,7);ctx.moveTo(cx-r*1.6,cy);ctx.lineTo(cx-r*.5,cy);ctx.moveTo(cx+r*.5,cy);ctx.lineTo(cx+r*1.6,cy);
+  ctx.moveTo(cx,cy-r*1.6);ctx.lineTo(cx,cy-r*.5);ctx.moveTo(cx,cy+r*.5);ctx.lineTo(cx,cy+r*1.6);ctx.stroke();
+  // laser flash
+  if(flash>0){ctx.strokeStyle=`rgba(255,59,59,${flash})`;ctx.lineWidth=6*d;ctx.beginPath();ctx.moveTo(W*.85,H);ctx.lineTo(cx,cy);ctx.stroke();flash-=.08}
+  // floating texts
+  ctx.textAlign='center';ctx.font=`900 ${30*d}px system-ui`;
+  fx=fx.filter(f=>f.a>0);
+  for(const f of fx){ctx.fillStyle=f.c.replace('A',f.a);ctx.fillText(f.t,cx,cy-r*2-(1-f.a)*80*d);f.a-=.02}
+  // timer
+  const left=Math.max(0,Math.ceil((endAt-Date.now())/1000));$('time').textContent=left;
+  if(left<=0)finish();
+}
+requestAnimationFrame(draw);
+
+// ---------- actions ----------
+function updHud(){
+  $('score').textContent=score;$('combo').textContent='x'+combo;
+  $('ammo').textContent=reloading?'Recargando…':'●'.repeat(ammo)+'○'.repeat(MAX_AMMO-ammo);
+}
+function fire(){
+  if(!playing||reloading)return;
+  if(ammo<=0){beep(120,.1,'sine');reload();return}
+  ammo--;shots++;flash=1;beep(900,.12);
+  const h=targetUnderCrosshair();
+  if(h){
+    hits++;const base=h.head?25:10;if(h.head)heads++;
+    const pts=base*combo;score+=pts;combo=Math.min(combo+1,5);
+    fx.push({t:(h.head?'¡CABEZA! +':'+')+pts,a:1,c:h.head?'rgba(255,210,63,A)':'rgba(57,255,136,A)'});
+    beep(h.head?1500:1100,.18,'triangle',.2);vib(h.head?[40,30,40]:40);
+  }else{combo=1;fx.push({t:'Fallo',a:1,c:'rgba(255,255,255,A)'})}
+  if(ammo===0)reload();
+  updHud();
+}
+function reload(){
+  if(reloading||ammo===MAX_AMMO)return;reloading=true;updHud();beep(300,.3,'sawtooth',.08);
+  setTimeout(()=>{ammo=MAX_AMMO;reloading=false;updHud();beep(700,.08)},1500);
+}
+function show(play){
+  for(const id of['hud','ammo','reload','fire'])$(id).classList.toggle('hidden',!play);
+}
+async function start(){
+  $('go').disabled=true;
+  try{await setup()}catch(e){
+    $('status').textContent='No se pudo abrir la cámara. Abre esta página con https (por ejemplo GitHub Pages) y da permiso de cámara.';
+    $('go').disabled=false;return;
+  }
+  $('status').textContent='';$('go').disabled=false;
+  score=shots=hits=heads=0;combo=1;ammo=MAX_AMMO;reloading=false;fx=[];
+  endAt=Date.now()+(+$('dur').value)*1000;playing=true;
+  $('start').classList.add('hidden');$('end').classList.add('hidden');show(true);updHud();
+}
+function finish(){
+  if(!playing)return;playing=false;show(false);
+  if(score>best){best=score;try{localStorage.setItem('ltar_best',best)}catch(e){}}
+  $('final').textContent=score;
+  const acc=shots?Math.round(hits/shots*100):0;
+  $('stats').textContent=`Disparos: ${shots} · Aciertos: ${hits} · Cabeza: ${heads} · Precisión: ${acc}% · Récord: ${best}`;
+  $('end').classList.remove('hidden');beep(400,.5,'triangle',.2);
+}
+$('go').addEventListener('click',start);
+$('again').addEventListener('click',start);
+$('fire').addEventListener('pointerdown',e=>{e.preventDefault();fire()});
+$('reload').addEventListener('click',reload);
+}
+</script>
+<script>
+{
+let deferred=null;const ib=document.getElementById('installBtn');
+addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;ib.style.display='block'});
+ib.addEventListener('click',async()=>{if(!deferred)return;deferred.prompt();await deferred.userChoice;deferred=null;ib.style.display='none'});
+const standalone=matchMedia('(display-mode: standalone)').matches||navigator.standalone;
+if(/iphone|ipad|ipod/i.test(navigator.userAgent)&&!standalone)document.getElementById('iosHint').style.display='block';
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+}
+</script>
+</body>
+</html>
