@@ -1,6 +1,6 @@
 // Laser Tag AR: siempre busca la versión más nueva cuando hay internet; sin internet abre la guardada.
 // IMPORTANTE: en cada actualización, sube el número de VERSION.
-const VERSION = '1.1';
+const VERSION = '1.2';
 const CACHE = 'lasertag-' + VERSION;
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => {
